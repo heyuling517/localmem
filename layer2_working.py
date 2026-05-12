@@ -2,6 +2,19 @@ import json
 import config
 
 
+TOPIC_END_PATTERNS = [
+    "好的", "了解了", "就这样", "下一个", "拜拜", "再见",
+    "没有问题了", "没问题了", "结束", "切换话题",
+]
+
+
+def _is_topic_closing(text):
+    for p in TOPIC_END_PATTERNS:
+        if p in text:
+            return True
+    return False
+
+
 class WorkingMemory:
     def __init__(self, llm_call):
         self.llm_call = llm_call
@@ -17,7 +30,13 @@ class WorkingMemory:
 
     def maybe_summarize(self):
         if self.turn_count < config.MAX_WORKING_TURNS:
-            return
+            should_summarize = (
+                self.turn_count >= 6
+                and self.recent_buffer
+                and _is_topic_closing(self.recent_buffer[-1]["content"])
+            )
+            if not should_summarize:
+                return
 
         conversation_text = "\n".join(
             f"{e['role']}: {e['content']}" for e in self.recent_buffer
@@ -45,6 +64,17 @@ Return ONLY valid JSON, no other text."""
 
         keep = self.recent_buffer[-8:]
         self.recent_buffer = [{"role": "summary", "content": self.summary}] + keep
+        self.turn_count = 0
+
+    def get_open_questions(self):
+        if not self.summary:
+            return []
+        try:
+            data = json.loads(self.summary)
+            questions = data.get("open_questions", [])
+            return questions if isinstance(questions, list) else []
+        except (json.JSONDecodeError, TypeError):
+            return []
 
     def get_context(self):
         parts = []

@@ -44,6 +44,13 @@ def main():
     consolidation = Consolidation(episodic, graph, forgetting)
     recall = MemoryRecall(episodic, graph)
 
+    def _auto_consolidate():
+        logs = sensory.get_session_history()
+        if len(logs) >= 8:
+            print("Consolidating memory before exit...")
+            summary = working.get_context()
+            consolidation.consolidate(summary, logs)
+
     print("LocalMem Memory System started.")
     print("Commands: /consolidate, /forget, /status, /quit")
 
@@ -51,6 +58,7 @@ def main():
         try:
             user_input = input("\nYou: ").strip()
         except (EOFError, KeyboardInterrupt):
+            _auto_consolidate()
             print("\nExiting.")
             break
 
@@ -58,6 +66,7 @@ def main():
             continue
 
         if user_input == "/quit":
+            _auto_consolidate()
             print("Goodbye!")
             break
 
@@ -87,6 +96,12 @@ def main():
             system_prompt += f"{long_term_context}\n\n"
         if working_context:
             system_prompt += f"Current conversation context:\n{working_context}\n"
+        open_questions = working.get_open_questions()
+        if open_questions:
+            system_prompt += "[Unresolved Topics]\n"
+            for q in open_questions:
+                system_prompt += f"- {q}\n"
+            system_prompt += "\n"
         system_prompt += "\nPlease respond in Chinese."
 
         messages = [

@@ -156,11 +156,11 @@ class TestLocalMem(unittest.TestCase):
         self.assertEqual(len(history), 6)
         self.assertIn("Xiao Ming", history[0]["content"])
 
-        self.assertGreaterEqual(working.turn_count, 3)
         self.assertTrue(
             len(working.summary) > 0,
             msg="Working memory should have been summarized",
         )
+        self.assertGreaterEqual(len(working.recent_buffer), 6)
 
         summary = working.get_context()
         logs = sensory.get_session_history()

@@ -100,7 +100,8 @@ class MemoryRecall:
                 kw = _keyword_score(keywords, doc)
                 dist = vr.get("distance")
                 similarity = 1.0 - dist if dist is not None else 0.5
-                relevance = kw * 0.35 + similarity * 0.65
+                strength = vr["metadata"].get("strength", 0.5)
+                relevance = kw * 0.3 + similarity * 0.5 + strength * 0.2
                 ts = vr["metadata"].get("timestamp", "")
                 combined.append((relevance, ts, doc))
 
@@ -203,7 +204,7 @@ class MemoryRecall:
 
         corrected_id = self.episodic.store_episode(
             corrected_fact,
-            {"type": "corrected", "priority": 1.0},
+            {"type": "corrected", "priority": 1.0, "strength": 0.9},
         )
 
         incorrect_keywords = _extract_keywords(incorrect_fact)

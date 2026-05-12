@@ -85,6 +85,35 @@ class EpisodicMemory:
         now = datetime.now().isoformat()
         metadata.setdefault("timestamp", now)
         metadata.setdefault("last_accessed", now)
+        metadata.setdefault("strength", 0.5)
+        if metadata.get("type") == "corrected":
+            metadata["strength"] = 0.9
+
+        if metadata.get("type") != "corrected":
+            similar = self.search_similar(text, top_k=3)
+            for item in similar:
+                dist = item.get("distance")
+                if dist is not None:
+                    similarity = 1.0 / (1.0 + dist)
+                    if similarity > 0.95:
+                        existing_id = item["id"]
+                        existing_meta = dict(item["metadata"])
+                        existing_doc = item["document"]
+                        merged_text = existing_doc + "\n" + text
+                        existing_meta["timestamp"] = now
+                        existing_meta["last_accessed"] = now
+                        existing_strength = existing_meta.get("strength", 0.5)
+                        existing_meta["strength"] = min(1.0, existing_strength + 0.1)
+                        try:
+                            self.collection.update(
+                                ids=[existing_id],
+                                documents=[merged_text],
+                                metadatas=[existing_meta],
+                            )
+                        except Exception:
+                            pass
+                        return existing_id
+
         episode_id = hashlib.md5(
             (text + str(time.time())).encode()
         ).hexdigest()[:16]
@@ -128,6 +157,8 @@ class EpisodicMemory:
         if result["ids"]:
             meta = dict(result["metadatas"][0])
             meta["last_accessed"] = datetime.now().isoformat()
+            current_strength = meta.get("strength", 0.5)
+            meta["strength"] = min(1.0, current_strength + 0.1)
             self.collection.update(ids=[episode_id], metadatas=[meta])
 
     def get_all_episodes(self):
@@ -280,6 +311,19 @@ Return ONLY the JSON array, no other text."""
 
 class Forgetting:
     @staticmethod
+    def _effective_strength(meta):
+        base_strength = meta.get("strength", 0.5)
+        last_acc_str = meta.get("last_accessed", "")
+        if last_acc_str:
+            try:
+                last_acc = datetime.fromisoformat(last_acc_str)
+                days = (datetime.now() - last_acc).days
+                return max(0.1, base_strength - 0.02 * days)
+            except Exception:
+                pass
+        return base_strength
+
+    @staticmethod
     def apply(episodic_mem, graph):
         cutoff = (
             datetime.now() - timedelta(days=config.FORGETTING_DAYS_THRESHOLD)
@@ -289,12 +333,32 @@ class Forgetting:
             include=["embeddings", "documents", "metadatas"]
         )
         archive_ids = []
+        updated_ids = []
+        updated_metas = []
+        total_strength = 0.0
+        strength_count = 0
+
         for i in range(len(all_items["ids"])):
-            meta = all_items["metadatas"][i]
-            if meta.get("priority", 0) > 0.8 or meta.get("corrected", False):
+            meta = dict(all_items["metadatas"][i])
+
+            if meta.get("corrected", False) or meta.get("type") == "corrected":
+                total_strength += 1.0
+                strength_count += 1
                 continue
+            if meta.get("priority", 0) > 0.8:
+                total_strength += 1.0
+                strength_count += 1
+                continue
+
+            effective = Forgetting._effective_strength(meta)
+            meta["strength"] = effective
+            updated_ids.append(all_items["ids"][i])
+            updated_metas.append(meta)
+            total_strength += effective
+            strength_count += 1
+
             last_acc = meta.get("last_accessed", "")
-            if last_acc < cutoff:
+            if effective < 0.25 and last_acc < cutoff:
                 episodic_mem.archive_collection.add(
                     embeddings=[all_items["embeddings"][i]],
                     documents=[all_items["documents"][i]],
@@ -303,11 +367,28 @@ class Forgetting:
                 )
                 archive_ids.append(all_items["ids"][i])
 
+        for i in range(len(updated_ids)):
+            try:
+                episodic_mem.collection.update(
+                    ids=[updated_ids[i]], metadatas=[updated_metas[i]]
+                )
+            except Exception:
+                pass
+
         if archive_ids:
             episodic_mem.collection.delete(ids=archive_ids)
 
         c = graph.conn.cursor()
-        c.execute("UPDATE edges SET weight = weight * 0.99")
+        c.execute("SELECT subject_id, relation, object_id, weight FROM edges")
+        all_edges = c.fetchall()
+        for sub, rel, obj, weight in all_edges:
+            if weight > 3.0:
+                continue
+            new_weight = weight * 0.99
+            c.execute(
+                "UPDATE edges SET weight = ? WHERE subject_id=? AND relation=? AND object_id=?",
+                (new_weight, sub, rel, obj),
+            )
         graph.conn.commit()
 
 
